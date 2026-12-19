@@ -16,48 +16,93 @@ jobs:
         shell: pwsh
     env:
       STACK_ROOT: C:\sr
+
     steps:
-      - name: Check Code
+      - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Set Up Haskell
+      - name: Set up Stack
+        id: setup-haskell
         uses: haskell-actions/setup@v2
         with:
           enable-stack: true
-          stack-setup-ghc: true
+          stack-version: latest
 
-      - name: Cache Stack & GHC
+      - name: Ensure Stack on PATH
+        run: |
+          # haskell-actions/setup adds stack to PATH, but on Windows the binary
+          # can end up relocated (%APPDATA%\local\bin). Pin every known location
+          # so all later steps can resolve `stack`.
+          $dirs = @()
+          $out = "${{ steps.setup-haskell.outputs.stack-path }}"
+          if ($out) { $dirs += $out }
+          $cmd = Get-Command stack -ErrorAction SilentlyContinue
+          if ($cmd) { $dirs += (Split-Path -Parent $cmd.Source) }
+          $dirs += (Join-Path $env:APPDATA "local\bin")
+          foreach ($d in ($dirs | Select-Object -Unique)) {
+            if ($d -and (Test-Path -LiteralPath $d)) {
+              Add-Content $env:GITHUB_PATH $d
+            }
+          }
+
+      - name: Cache Stack root & build artifacts
         uses: actions/cache@v4
         with:
           path: |
             C:\sr
-            C:\Users\runneradmin\AppData\Local\Programs\stack
             .stack-work
-          key: stack-win-mingw64-${{ runner.os }}-${{ hashFiles('stack.yaml', 'package.yaml', '*.cabal') }}
+          key: stack-win-${{ runner.os }}-${{ hashFiles('stack.yaml', 'package.yaml', '*.cabal') }}
+          restore-keys: |
+            stack-win-${{ runner.os }}-
 
-      - name: Install MSYS2 Dependencies
+      - name: Install GHC and MSYS2
+        run: stack setup
+
+      - name: Install MSYS2 dependencies
         run: |
           stack exec -- pacman -Syy --noconfirm
           stack exec -- pacman -S --noconfirm --needed `
             mingw-w64-x86_64-pkg-config `
             mingw-w64-x86_64-SDL2 `
-            mingw-w64-x86_64-glew
+            mingw-w64-x86_64-glew `
+            mingw-w64-x86_64-gcc
 
-      - name: Check Dependencies
+      - name: Patch SDL2 pkg-config (stack-protector symbols)
         run: |
           $mingwRoot = "C:\sr\msys64\mingw64"
-          if (-not (Test-Path "$mingwRoot\bin")) {
-            $mingwRoot = (stack exec -- sh -c 'cygpath -w /mingw64').Trim()
+          $bin = Join-Path $mingwRoot "bin"
+          $lib = Join-Path $mingwRoot "lib"
+
+          # MSYS2's libSDL2main.a is built with -fstack-protector and references
+          # __stack_chk_fail / __stack_chk_guard. Provide a libssp stub when the
+          # toolchain is available.
+          $gcc = Join-Path $bin "gcc.exe"
+          $ar = Join-Path $bin "ar.exe"
+          if ((Test-Path -LiteralPath $gcc) -and (Test-Path -LiteralPath $ar)) {
+            $stubC = Join-Path $env:RUNNER_TEMP "ssp_stub.c"
+            $stubO = Join-Path $env:RUNNER_TEMP "ssp_stub.o"
+            Set-Content -LiteralPath $stubC -Value @('#include <stdint.h>', 'void __stack_chk_fail(void) {}', 'uintptr_t __stack_chk_guard = 0;')
+            & $gcc -c $stubC -o $stubO
+            if ($LASTEXITCODE -eq 0) {
+              & $ar rcs (Join-Path $lib "libssp.a") $stubO
+            }
           }
-          $env:PATH = "$mingwRoot\bin;" + (($env:PATH -split ';') | Where-Object { $_ -notlike '*Strawberry*' }) -join ';'
-          $env:PKG_CONFIG_PATH = "$mingwRoot\lib\pkgconfig"
-          Get-Command pkg-config.exe -All | Select-Object -First 3
-          pkg-config.exe --modversion sdl2
+
+          # Add -lssp to the sdl2.pc Libs line.
+          $pc = Join-Path $lib "pkgconfig\sdl2.pc"
+          if (Test-Path -LiteralPath $pc) {
+            $c = Get-Content -LiteralPath $pc -Raw
+            if ($c -notmatch '-lssp') {
+              $c = $c -replace '(?m)^Libs:', 'Libs: -lssp'
+              Set-Content -LiteralPath $pc -Value $c -NoNewline
+            }
+          }
 
       - name: Build
         run: |
+          chcp 65001 | Out-Null
           $mingwRoot = "C:\sr\msys64\mingw64"
-          if (-not (Test-Path "$mingwRoot\bin")) {
+          if (-not (Test-Path -LiteralPath "$mingwRoot\bin")) {
             $mingwRoot = (stack exec -- sh -c 'cygpath -w /mingw64').Trim()
           }
           $env:PATH = "$mingwRoot\bin;" + (($env:PATH -split ';') | Where-Object { $_ -notlike '*Strawberry*' }) -join ';'
@@ -71,18 +116,18 @@ jobs:
           New-Item -ItemType Directory -Path $pkgDir -Force | Out-Null
 
           $binDir = Join-Path (stack path --local-install-root).Trim() "bin"
-          if (Test-Path $binDir) {
+          if (Test-Path -LiteralPath $binDir) {
             Copy-Item -Path "$binDir\*" -Destination $pkgDir -Recurse -Force
           }
 
           $mingwBin = "C:\sr\msys64\mingw64\bin"
-          if (-not (Test-Path $mingwBin)) {
+          if (-not (Test-Path -LiteralPath $mingwBin)) {
             $mingwBin = (stack exec -- sh -c 'cygpath -w /mingw64/bin').Trim()
           }
 
           foreach ($dll in @("SDL2.dll", "glew32.dll")) {
             $src = Join-Path $mingwBin $dll
-            if (Test-Path $src) {
+            if (Test-Path -LiteralPath $src) {
               Copy-Item -Path $src -Destination $pkgDir -Force
             }
           }
