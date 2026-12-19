@@ -1,10 +1,8 @@
-# Monomer starter application
+# Haskell lens
+1. ^.  View（查看/获取） 从数据结构中获取某个字段的值
+2. .~  Set（设置新值）   将某个字段替换为全新的值
+3. +~, -~, *~ Over / Modify（修改） 对当前字段的值进行算术修改（加减乘除等）
 
-Starter application for the Monomer library, including:
-
-- Dependencies
-- Model and events type
-- Event handler
-- UI builder
-
-For more information, check https://github.com/fjvallarino/monomer.
+# TODO
+1. 
+2. 

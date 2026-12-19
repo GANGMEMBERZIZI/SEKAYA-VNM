@@ -1,0 +1,54 @@
+name: SEKAYA-VNM
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Check Code
+        uses: actions/checkout@v4
+
+      - name: Set Up Haskell
+        uses: haskell-actions/setup@v2
+        with:
+          enable-stack: true
+          stack-setup-ghc: true
+
+      - name: Cache Stack
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.stack
+            .stack-work
+          key: stack-win-mingw64-${{ runner.os }}-${{ hashFiles('stack.yaml', 'package.yaml', '*.cabal') }}
+      - name: Install Dependencies
+        shell: pwsh
+        run: |
+          stack exec -- pacman -S --noconfirm --needed `
+            mingw-w64-x86_64-pkg-config `
+            mingw-w64-x86_64-SDL2 `
+            mingw-w64-x86_64-freeglut `
+            mingw-w64-x86_64-glew
+      - name: Check Dependencies
+        shell: pwsh
+        run: |
+          stack exec -- pkg-config --modversion sdl2
+      - name: Build
+        shell: pwsh
+        run: stack build --no-terminal
+      - name: Package release zip
+        shell: pwsh
+        run: |
+          $binDir = (stack path --local-install-root).Trim() + "\bin"
+          Compress-Archive -Path "$binDir\*" -DestinationPath "SEKAYA-VNM-${{ github.ref_name }}-win64.zip" -Force
+      - name: Publish Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: SEKAYA-VNM-${{ github.ref_name }}-win64.zip
