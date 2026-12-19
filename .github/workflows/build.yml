@@ -11,15 +11,22 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      STACK_ROOT: C:\sr
     steps:
       - name: Check Code
         uses: actions/checkout@v4
+
       - name: Set Up Haskell
         uses: haskell-actions/setup@v2
         with:
           enable-stack: true
           stack-setup-ghc: true
-      - name: Cache Stack
+
+      - name: Cache Stack & GHC
         uses: actions/cache@v4
         with:
           path: |
@@ -27,27 +34,62 @@ jobs:
             C:\Users\runneradmin\AppData\Local\Programs\stack
             .stack-work
           key: stack-win-mingw64-${{ runner.os }}-${{ hashFiles('stack.yaml', 'package.yaml', '*.cabal') }}
-      - name: Install Dependencies
-        shell: pwsh
+
+      - name: Install MSYS2 Dependencies
         run: |
           stack exec -- pacman -Syy --noconfirm
           stack exec -- pacman -S --noconfirm --needed `
             mingw-w64-x86_64-pkg-config `
             mingw-w64-x86_64-SDL2 `
             mingw-w64-x86_64-glew
+
       - name: Check Dependencies
-        shell: pwsh
         run: |
-          stack exec -- pkg-config --modversion sdl2
+          $mingwRoot = "C:\sr\msys64\mingw64"
+          if (-not (Test-Path "$mingwRoot\bin")) {
+            $mingwRoot = (stack exec -- sh -c 'cygpath -w /mingw64').Trim()
+          }
+          $env:PATH = "$mingwRoot\bin;" + (($env:PATH -split ';') | Where-Object { $_ -notlike '*Strawberry*' }) -join ';'
+          $env:PKG_CONFIG_PATH = "$mingwRoot\lib\pkgconfig"
+          Get-Command pkg-config.exe -All | Select-Object -First 3
+          pkg-config.exe --modversion sdl2
+
       - name: Build
-        shell: pwsh
-        run: stack build --no-terminal
-      - name: Package release zip
-        if: startsWith(github.ref, 'refs/tags/v')
-        shell: pwsh
         run: |
-          $binDir = (stack path --local-install-root).Trim() + "\bin"
-          Compress-Archive -Path "$binDir\*" -DestinationPath "SEKAYA-VNM-${{ github.ref_name }}-win64.zip" -Force
+          $mingwRoot = "C:\sr\msys64\mingw64"
+          if (-not (Test-Path "$mingwRoot\bin")) {
+            $mingwRoot = (stack exec -- sh -c 'cygpath -w /mingw64').Trim()
+          }
+          $env:PATH = "$mingwRoot\bin;" + (($env:PATH -split ';') | Where-Object { $_ -notlike '*Strawberry*' }) -join ';'
+          $env:PKG_CONFIG_PATH = "$mingwRoot\lib\pkgconfig"
+          stack build --no-terminal
+
+      - name: Package Release Zip
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          $pkgDir = "release-pkg"
+          New-Item -ItemType Directory -Path $pkgDir -Force | Out-Null
+
+          $binDir = Join-Path (stack path --local-install-root).Trim() "bin"
+          if (Test-Path $binDir) {
+            Copy-Item -Path "$binDir\*" -Destination $pkgDir -Recurse -Force
+          }
+
+          $mingwBin = "C:\sr\msys64\mingw64\bin"
+          if (-not (Test-Path $mingwBin)) {
+            $mingwBin = (stack exec -- sh -c 'cygpath -w /mingw64/bin').Trim()
+          }
+
+          foreach ($dll in @("SDL2.dll", "glew32.dll")) {
+            $src = Join-Path $mingwBin $dll
+            if (Test-Path $src) {
+              Copy-Item -Path $src -Destination $pkgDir -Force
+            }
+          }
+
+          $zipName = "SEKAYA-VNM-${{ github.ref_name }}-win64.zip"
+          Compress-Archive -Path "$pkgDir\*" -DestinationPath $zipName -Force
+
       - name: Publish Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
