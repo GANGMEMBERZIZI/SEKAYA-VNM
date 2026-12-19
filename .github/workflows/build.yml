@@ -105,7 +105,8 @@ jobs:
           if (-not (Test-Path -LiteralPath "$mingwRoot\bin")) {
             $mingwRoot = (stack exec -- sh -c 'cygpath -w /mingw64').Trim()
           }
-          $env:PATH = "$mingwRoot\bin;" + (($env:PATH -split ';') | Where-Object { $_ -notlike '*Strawberry*' }) -join ';'
+          $cleanPath = (($env:PATH -split ';') | Where-Object { $_ -notlike '*Strawberry*' }) -join ';'
+          $env:PATH = "$mingwRoot\bin;$cleanPath"
           $env:PKG_CONFIG_PATH = "$mingwRoot\lib\pkgconfig"
           stack build --no-terminal
 
